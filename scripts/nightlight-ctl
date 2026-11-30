@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Set hyprsunset without a shell and return failures to the QML caller."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -25,10 +26,13 @@ def main(argv):
         print("nightlight-ctl: temperature must be 1500..6500 K", file=sys.stderr)
         return 2
 
-    probe = run(["pgrep", "-x", "hyprsunset"])
+    # Only this user's hyprsunset answers this user's Hyprland.
+    pgrep = ["pgrep", "-u", str(os.getuid()), "-x", "hyprsunset"]
+    probe = run(pgrep)
     if probe is None:
         return 1
-    if probe.returncode != 0:
+    launched = probe.returncode != 0
+    if launched:
         launcher = shutil.which("uwsm-app")
         if not launcher:
             print("nightlight-ctl: uwsm-app is unavailable", file=sys.stderr)
@@ -42,7 +46,7 @@ def main(argv):
             return 1
         for _ in range(10):
             time.sleep(0.2)
-            probe = run(["pgrep", "-x", "hyprsunset"])
+            probe = run(pgrep)
             if probe is None:
                 return 1
             if probe.returncode == 0:
@@ -51,9 +55,14 @@ def main(argv):
             print("nightlight-ctl: hyprsunset did not start", file=sys.stderr)
             return 1
 
-    changed = run(["hyprctl", "hyprsunset", "temperature", str(temperature)])
-    if changed is None:
-        return 1
+    # A just-started hyprsunset exists before its IPC listens; retry briefly.
+    for _ in range(10 if launched else 1):
+        changed = run(["hyprctl", "hyprsunset", "temperature", str(temperature)])
+        if changed is None:
+            return 1
+        if changed.returncode == 0:
+            break
+        time.sleep(0.2)
     if changed.returncode != 0:
         if changed.stderr:
             print(changed.stderr.rstrip(), file=sys.stderr)

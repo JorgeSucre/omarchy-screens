@@ -64,6 +64,14 @@ class NightlightHelper(unittest.TestCase):
             "hyprsunset temperature 6500", "hyprsunset identity",
         ])
 
+    def test_freshly_started_service_gets_time_to_listen(self):
+        self.configure_tools()
+        self.command("hyprctl", 'printf "%s\\n" "$*" >> "$TEST_COMMAND_LOG"; '
+                     'test -e "$TEST_HYPRSUNSET_STATE.ready" && exit 0; : > "$TEST_HYPRSUNSET_STATE.ready"; exit 1')
+        result = self.run_helper("set", "4000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(), ["hyprsunset temperature 4000"] * 2)
+
     def test_compositor_command_failure_is_propagated(self):
         self.configure_tools(hypr_exit="9")
         self.state.touch()
