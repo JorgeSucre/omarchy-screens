@@ -14,6 +14,14 @@
 - Read Night Light state back after a requested change.
 - Remove the unused brightness wrapper and omit the old hardware-specific
   screenshot from the candidate.
+- Never delete the file displaced by an atomic exchange unless it is proven
+  to be the one Screens read; swap it back or keep it on any doubt.
+- A restore whose files are written and verified is kept when Hyprland cannot
+  be reloaded (for example from a TTY); Ctrl-C during a restore rolls back.
+- Internal-panel recovery sends `disabled = false`, so a merged earlier rule
+  cannot keep the laptop panel off.
+- Night Light only counts this user's `hyprsunset` and waits briefly for a
+  freshly started one to accept IPC.
 - Add deterministic tests for file conflicts, restore rollback and failure
   injection, transactions, mode validation, watchdog behavior, and panel model
   flows.

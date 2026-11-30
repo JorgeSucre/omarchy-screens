@@ -63,6 +63,8 @@ Managed configuration under a symlinked parent directory is currently not
 supported (for example, Stow-managed `~/.config/hypr`). Screens detects the
 symlink and reports the incompatibility before creating a staging file or
 replacing the destination. It does not silently write through the link.
+The same applies to a managed file that is itself a symlink (for example
+Stow with `--no-folding`): Screens refuses to replace it.
 
 The writer compares the opened directory entry and displaced file again at
 atomic exchange. This protects cooperating Screens processes that use the
