@@ -43,7 +43,7 @@ class OmarchyPluginLifecycle(unittest.TestCase):
         self.git("-C", str(ROOT), "push", str(self.remote),
                  "refs/remotes/origin/main:refs/heads/main")
         self.git("-C", str(ROOT), "push", str(self.remote),
-                 "refs/heads/candidate/1.17.1:refs/heads/candidate/1.17.1")
+                 "HEAD:refs/heads/candidate/1.17.1")  # the revision under test, not a named branch
         subprocess.run(["git", "--git-dir", str(self.remote), "symbolic-ref", "HEAD",
                         "refs/heads/candidate/1.17.1"], check=True)
         self.plugin = self.home / ".config/omarchy/plugins/im0001gt.screens"
@@ -84,9 +84,13 @@ class OmarchyPluginLifecycle(unittest.TestCase):
         self.git("-C", str(self.plugin), "fetch", "origin", "main")
         self.git("-C", str(self.plugin), "reset", "--hard", "FETCH_HEAD")
         self.assertEqual(self.git("-C", str(self.plugin), "rev-parse", "HEAD").stdout.strip(), self.base)
+        local = self.plugin / "local-notes.txt"
+        local.write_text("untracked user data\n", encoding="utf-8")
         updated = self.manager("update", "im0001gt.screens", "--yes")
         self.assertEqual(updated.returncode, 0, updated.stderr)
         self.assertEqual(self.git("-C", str(self.plugin), "rev-parse", "HEAD").stdout.strip(), self.candidate)
+        self.assertEqual(local.read_text(encoding="utf-8"), "untracked user data\n")
+        local.unlink()
 
         # Prepare a newer bad remote in this HOME and inject validator failure;
         # Omarchy's updater must restore ORIG_HEAD and retain the installed tree.
