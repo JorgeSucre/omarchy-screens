@@ -14,6 +14,11 @@ has not been pushed, installed, or published.
   label. Remaining warnings are inherited unqualified accesses or incomplete
   type metadata from Omarchy's dynamic `Style` object. No warning suppression
   was added.
+- The archive was built twice from the same commit; both SHA-256 values
+  matched. The extracted package passed the same 251-test suite.
+- A temporary checkout at 1.16.1 advanced to the candidate with
+  `git merge --ff-only`; a divergent history was rejected without moving its
+  HEAD or changing its local data.
 - Hyprland 0.56.2 source semantics were separately tested with the Lua rules
   model. Launching this installed Hyprland binary with an isolated HOME,
   runtime directory, config, and `AQ_BACKEND=headless` aborted because it
@@ -36,9 +41,11 @@ commit. On failure, restore that preserved tree as one unit and restart the
 shell once. Do not copy individual files over a live installation: helpers,
 manifest, QML and Python code must all come from the same commit.
 
-This document is not a claim that the full isolated install/update/uninstall
-cycle has passed. That cycle, reproducible package hashes, and an isolated
-Quickshell runtime are release blockers in this candidate state.
+This document is not a claim that the complete plugin install, second install,
+failed update, rollback, uninstall and reinstall cycle has passed. The Git
+fast-forward rehearsal is not a substitute for exercising Omarchy's plugin
+manager in a disposable HOME. Those lifecycle tests and an isolated Quickshell
+runtime remain release blockers in this candidate state.
 
 ## Hardware follow-up
 
