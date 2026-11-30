@@ -22,6 +22,9 @@
   cannot keep the laptop panel off.
 - Night Light only counts this user's `hyprsunset` and waits briefly for a
   freshly started one to accept IPC.
+- After Keep the panel no longer stays busy (Apply disabled, no refresh)
+  until the shell restarts; the Night Light error sits in its own section.
+- Add an isolated Quickshell runtime test (`tests/qml-runtime/`).
 - Add deterministic tests for file conflicts, restore rollback and failure
   injection, transactions, mode validation, watchdog behavior, and panel model
   flows.

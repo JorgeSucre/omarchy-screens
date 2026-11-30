@@ -6,11 +6,11 @@ has not been pushed, installed, or published.
 
 ## Verification status
 
-- Python/JavaScript regression suite: 259 tests passed from the worktree,
-  including the Omarchy lifecycle test; from the extracted archive 258 passed
+- Python/JavaScript regression suite: 261 tests passed from the worktree,
+  including the Omarchy lifecycle test; from the extracted archive 260 passed
   and the lifecycle test is skipped because a source archive has no Git history.
-- `qmllint` 6.12.0 with the installed Omarchy module path: 0 errors and 106
-  warnings (134 on the 1.16.1 base). 50 are members of Omarchy's
+- `qmllint` 6.12.0 with the installed Omarchy module path: 0 errors and 107
+  warnings (134 on the 1.16.1 base). 51 are members of Omarchy's
   `QtObject`-typed `Style`/`Color` groups that exist in its source; 4 are the
   bar host API (`bar.run`) and a `Loader.item` size in Workspaces.qml; 52 are
   unqualified accesses in delegates of files unchanged since 1.16.1. No
@@ -20,10 +20,18 @@ has not been pushed, installed, or published.
   `omarchy-plugin-update` (`git merge --ff-only`); untracked files survived;
   a failing update was rolled back; add, duplicate add, remove and reinstall
   passed in a disposable HOME with a stubbed `omarchy-shell`.
-- Quickshell runtime was NOT verified. Hyprland 0.56.2 cannot start headless
-  here (aquamarine has no allocator without a DRM device or a parent Wayland
-  compositor), Quickshell has no PanelWindow backend on the offscreen
-  platform, and no other compositor is installed. This blocks publication.
+- Quickshell runtime: Omarchy's shell with this plugin ran in a headless
+  sway 1.11 / wlroots 0.19.2 built locally, isolated with `bwrap` (no GPU, no
+  session sockets, disposable HOME) and driven with real pointer input; see
+  `tests/qml-runtime/`. Hyprland itself was simulated behind its IPC sockets
+  (Hyprland 0.56.2 cannot start headless without a DRM device). 27 checks
+  passed: plugin load without writes, consent, preview, Keep (file block, mode
+  0644, one reload), a second and third Apply after Keep, Revert, the 20 s
+  deadline, the watchdog revert after SIGKILL of the shell, restart with no
+  pending preview, Night Light error reporting, a 10-event hotplug burst
+  coalesced into one `recover-internal`, clean exit, no plugin QML errors and
+  no orphan helpers. This run found and fixed two QML defects (busy state
+  after Keep; Night Light error drawn over the PROFILE label).
 - Physical display modesets and laptop recovery were not run.
 
 ## Installation and rollback rehearsal
@@ -43,8 +51,8 @@ manifest, QML and Python code must all come from the same commit.
 
 The lifecycle exercise was run against this host's Omarchy CLI scripts in a
 disposable HOME. It is not a test across multiple Omarchy versions or a live
-shell activation. The isolated Quickshell runtime remains unverified and is a
-release blocker.
+shell activation. The isolated Quickshell run above is not a test on real Hyprland or on
+physical displays.
 
 ## Hardware follow-up
 

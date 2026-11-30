@@ -122,7 +122,7 @@ class InternalRecovery(unittest.TestCase):
 
 
 class RuntimeFoundRegressions(unittest.TestCase):
-    """Found by driving the panel in an isolated Quickshell (tools/qml-runtime)."""
+    """Found by driving the panel in an isolated Quickshell (tests/qml-runtime)."""
 
     def block(self, qml, marker):
         start = qml.index(marker)
