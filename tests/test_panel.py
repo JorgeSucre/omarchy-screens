@@ -121,6 +121,35 @@ class InternalRecovery(unittest.TestCase):
         self.assertNotIn("recoverRetry", service)
 
 
+class RuntimeFoundRegressions(unittest.TestCase):
+    """Found by driving the panel in an isolated Quickshell (tools/qml-runtime)."""
+
+    def block(self, qml, marker):
+        start = qml.index(marker)
+        depth, i = 0, qml.rindex("{", 0, start)
+        for j in range(i, len(qml)):
+            depth += {"{": 1, "}": -1}.get(qml[j], 0)
+            if depth == 0:
+                return qml[i:j + 1]
+        raise AssertionError("unbalanced block at " + marker)
+
+    def test_every_process_started_with_applying_clears_it(self):
+        qml = read("Screens.qml")
+        for proc in ("keepProc", "revertProc", "applyProc"):
+            with self.subTest(proc=proc):
+                body = self.block(qml, "id: %s\n" % proc)
+                self.assertIn("onExited", body)
+                self.assertIn("root.applying = false", body)
+
+    def test_night_light_error_is_laid_out_with_its_section(self):
+        qml = read("Screens.qml")
+        header = self.block(qml, "id: profileLabel")
+        self.assertNotIn("nightlightError", header)
+        section = self.block(qml, "id: nightlightSlider")
+        after = qml[qml.index(section) + len(section):]
+        self.assertLess(after.index("text: root.nightlightError"), after.index("Column {"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

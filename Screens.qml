@@ -1436,9 +1436,16 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        root.applying = false
         try { root.adopt(JSON.parse(text)) }
-        catch (e) {}
+        catch (e) { root.refresh() }
       }
+    }
+    // keepLayout() sets applying; without this the panel stayed busy after
+    // the first Keep: Apply disabled, Keep/Revert ignored, no refresh.
+    onExited: function(code) {
+      root.applying = false
+      if (code !== 0) root.refresh()
     }
   }
 
@@ -2382,16 +2389,6 @@ Panel {
                   onClicked: root.applyProfile(root.firstProfileName())
                 }
               }
-
-              Text {
-                visible: root.nightlightError.length > 0
-                width: parent.width
-                text: root.nightlightError
-                color: root.screenFg
-                wrapMode: Text.Wrap
-                font.family: root.screenFont
-                font.pixelSize: Style.font.caption
-              }
             }
 
             Row {
@@ -3295,6 +3292,18 @@ Panel {
                   nightlightDebounce.stop()
                   root.setNightlight(v)
                 }
+              }
+
+              // Child of this Column, not of the anchored profile header,
+              // where it was drawn over the PROFILE label.
+              Text {
+                visible: root.nightlightError.length > 0
+                width: parent.width
+                text: root.nightlightError
+                color: root.screenFg
+                wrapMode: Text.Wrap
+                font.family: root.screenFont
+                font.pixelSize: Style.font.caption
               }
             }
 
