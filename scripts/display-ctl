@@ -1587,7 +1587,9 @@ def recover_internal(quiet=False):
         run([
             "hyprctl",
             "eval",
-            "hl.monitor({ output = %s, mode = \"preferred\", position = \"auto\", scale = \"auto\" })"
+            # Runtime rules merge with an earlier rule for the same output, so
+            # an omitted field would inherit Omarchy's `disabled = true`.
+            "hl.monitor({ output = %s, disabled = false, mode = \"preferred\", position = \"auto\", scale = \"auto\" })"
             % lua_str(name),
         ])
     run(["hyprctl", "dispatch", 'hl.dsp.dpms({ action = "enable" })'])
@@ -2262,12 +2264,18 @@ def write_private_file(path, data, mode=None, expected_snapshot=None, owner=None
             tmp_name = None
         else:
             _renameat2(dir_fd, tmp_name, dir_fd, name, 2)  # RENAME_EXCHANGE
-            displaced = _fingerprint_at(dir_fd, tmp_name)
+            # tmp_name now holds the file that was at the destination; it is
+            # only ours to delete once it is proven to be the one we read.
+            try:
+                displaced = _fingerprint_at(dir_fd, tmp_name)
+            except OSError:
+                displaced = None
             if not _fingerprints_equal(displaced, before):
                 try:
                     _renameat2(dir_fd, tmp_name, dir_fd, name, 2)
                 except OSError as rollback_error:
-                    raise OSError(errno.EIO, "destination changed and exchange rollback failed; staged inode remains at %s (%s)" % (tmp_name, rollback_error), path)
+                    kept, tmp_name = tmp_name, None
+                    raise OSError(errno.EIO, "destination changed and exchange rollback failed; the displaced file was kept at %s (%s)" % (kept, rollback_error), path)
                 raise OSError(errno.EAGAIN, "destination changed during atomic exchange", path)
             os.unlink(tmp_name, dir_fd=dir_fd)
             tmp_name = None
@@ -3261,9 +3269,7 @@ def restore_original(discard_later_edits=False, confirmation=""):
                         raise OSError("restored absence verification failed: " + action["path"])
                 elif current.get("sha256") != action["sha256"] or current.get("mode") != action["mode"]:
                     raise OSError("restored file verification failed: " + action["path"])
-        if reload_hypr() is False:
-            raise OSError("Hyprland reload failed after restore")
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, KeyboardInterrupt) as exc:
         failures = _rollback_restore(applied, rollback_dir)
         if applied:
             reload_ok = reload_hypr()
@@ -3276,6 +3282,11 @@ def restore_original(discard_later_edits=False, confirmation=""):
             print("restore-original: failure: %s; all completed writes were rolled back and verified; recovery data: %s" %
                   (exc, rollback_dir), file=sys.stderr)
         return 5
+    # The files are restored and verified. A failed reload (for example from a
+    # TTY while Hyprland is down) must not undo that; Hyprland reads them at start.
+    if reload_hypr() is False:
+        print("restore-original: files restored and verified, but Hyprland was not reloaded; "
+              "run `hyprctl reload` or restart Hyprland", file=sys.stderr)
     restored = [action["path"] for action in actions]
     if os.environ.get("SCREENS_STANDALONE_RESTORE") != "1" and remove_workspaces_plugin():
         restored.append(workspaces_plugin_dir())
