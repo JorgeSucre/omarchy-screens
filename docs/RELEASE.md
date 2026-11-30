@@ -6,29 +6,24 @@ has not been pushed, installed, or published.
 
 ## Verification status
 
-- Python/JavaScript regression suite: 252 tests passed on 2026-11-30.
-- `qmllint` 6.12.0 with the installed Omarchy QML module path: 0 errors and
-  110 warnings, compared with 134 on the 1.16.1 base. The component-binding
-  pragma removed 25 unqualified-access warnings in Screens.qml; one new
-  warning is a theme type-information diagnostic on the new Night Light error
-  label. Remaining warnings are inherited unqualified accesses or incomplete
-  type metadata from Omarchy's dynamic `Style` object. No warning suppression
-  was added.
-- The archive was built twice from the same commit; both SHA-256 values
-  matched. The extracted package passed the same 251-test suite.
-- A temporary checkout at 1.16.1 advanced to the candidate with
-  `git merge --ff-only`; a divergent history was rejected without moving its
-  HEAD or changing its local data.
-- `tests/test_omarchy_lifecycle.py` used the installed Omarchy plugin scripts
-  with a disposable HOME and a stubbed `omarchy-shell`. It covered rejected
-  install validation and stage cleanup, install, duplicate-install refusal,
-  fast-forward update, update validation failure and rollback, remove, and
-  reinstall/remove. It did not use the real shell session or plugin directory.
-- Hyprland 0.56.2 source semantics were separately tested with the Lua rules
-  model. Launching this installed Hyprland binary with an isolated HOME,
-  runtime directory, config, and `AQ_BACKEND=headless` aborted because it
-  could not create a backend. Quickshell runtime and observable QML interaction
-  therefore remain unverified.
+- Python/JavaScript regression suite: 259 tests passed from the worktree,
+  including the Omarchy lifecycle test; from the extracted archive 258 passed
+  and the lifecycle test is skipped because a source archive has no Git history.
+- `qmllint` 6.12.0 with the installed Omarchy module path: 0 errors and 106
+  warnings (134 on the 1.16.1 base). 50 are members of Omarchy's
+  `QtObject`-typed `Style`/`Color` groups that exist in its source; 4 are the
+  bar host API (`bar.run`) and a `Loader.item` size in Workspaces.qml; 52 are
+  unqualified accesses in delegates of files unchanged since 1.16.1. No
+  suppression was added.
+- The archive was built twice from the same commit with identical SHA-256.
+- A checkout at 1.16.1 advanced to this revision with Omarchy's own
+  `omarchy-plugin-update` (`git merge --ff-only`); untracked files survived;
+  a failing update was rolled back; add, duplicate add, remove and reinstall
+  passed in a disposable HOME with a stubbed `omarchy-shell`.
+- Quickshell runtime was NOT verified. Hyprland 0.56.2 cannot start headless
+  here (aquamarine has no allocator without a DRM device or a parent Wayland
+  compositor), Quickshell has no PanelWindow backend on the offscreen
+  platform, and no other compositor is installed. This blocks publication.
 - Physical display modesets and laptop recovery were not run.
 
 ## Installation and rollback rehearsal
@@ -49,9 +44,7 @@ manifest, QML and Python code must all come from the same commit.
 The lifecycle exercise was run against this host's Omarchy CLI scripts in a
 disposable HOME. It is not a test across multiple Omarchy versions or a live
 shell activation. The isolated Quickshell runtime remains unverified and is a
-release blocker in this candidate state. The archive test run discovers the
-same 252 tests; the lifecycle test is skipped there because a source archive
-does not contain Git history.
+release blocker.
 
 ## Hardware follow-up
 
