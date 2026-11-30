@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import Quickshell
@@ -17,6 +19,8 @@ Panel {
 
   readonly property string ctl:
     Quickshell.env("HOME") + "/.config/omarchy/plugins/" + root.moduleName + "/scripts/display-ctl"
+  readonly property string nightlightCtl:
+    root.ctl.substring(0, root.ctl.lastIndexOf("/") + 1) + "nightlight-ctl"
 
   // Named screenFg, not barForeground: Panel already owns barForeground and
   // binds it to the painted bar color. These stay readable while bar is null.
@@ -25,7 +29,13 @@ Panel {
   readonly property string screenFont: Model.barFontFamily(root.bar, Style.font.family)
 
   property var monitors: []
+  property bool syncingForm: false
+  onMonitorsChanged: root.suppressFormChanges()
   property int selectedIndex: 0
+  onSelectedIndexChanged: {
+    root.suppressFormChanges()
+    if (root.opened) root.refreshBrightness()
+  }
   property bool applying: false
   property bool dragging: false
   property int dragIndex: -1
@@ -55,6 +65,16 @@ Panel {
   property bool showHybridNotice: false
   property var conflict: null
   property bool conflictDismissed: false
+  // Config safety (display-ctl inspect / plan / consent). Nothing is written
+  // until the user allows it; errors and plans arrive with each snapshot.
+  property var safety: ({ consent: "none", configHash: "" })
+  property var safetyError: null
+  property var safetyPlan: null
+  property var safetyWarnings: []
+  property bool consentPending: false
+  property bool applyGotJson: false
+  readonly property bool needsConsent: !!(root.safetyError && root.safetyError.code === "consent_required"
+    && root.safetyPlan && !root.safetyPlan.blocked)
   property var scaleKeys: ({ status: "" })
   property bool hdrTuning: false
   property bool barCareOpen: false
@@ -70,8 +90,13 @@ Panel {
   property var brightnessTargets: []
   property int brightnessQueueIndex: 0
   property int nightlightTemp: 4000
+  property int confirmedNightlightTemp: 4000
   property int pendingNightlightTemp: 4000
   property bool nightlightEnabled: false
+  property bool confirmedNightlightEnabled: false
+  property bool nightlightStatusKnown: false
+  property bool nightlightSetFailed: false
+  property string nightlightError: ""
   property bool nightlightSetQueued: false
   property int textSizePreviewIndex: -1
   property bool reflowingText: false
@@ -92,6 +117,8 @@ Panel {
   property int revertLeft: 20
   onRevertLeftChanged: if (root.careService) root.careService.revertLeft = root.revertLeft
   property var liveMonitors: []
+  property var previewMonitors: []
+  property string layoutTransaction: "idle"
   property int liveTextPx: 12
   readonly property var textSizeStops: [9, 10, 11, 12, 14, 16, 20]
 
@@ -105,6 +132,8 @@ Panel {
     return n
   }
   readonly property int disabledCount: Math.max(0, monitors.length - enabledCount)
+  readonly property bool canApply: root.layoutDirty && !root.pendingConfirm
+    && !root.applying && Model.validLayout(root.monitors)
   readonly property var scalePresets: ["1", "1.25", "1.33", "1.5", "2"]
   readonly property var rotateOptions: [
     { value: "0", label: "Landscape" },
@@ -226,6 +255,7 @@ Panel {
 
   function refreshBrightness() {
     if (setBrightnessProc.running) return
+    var brightnessSlider = root.panelPart("brightnessSlider")
     if (brightnessSlider && brightnessSlider.dragging) return
     var name = root.brightnessMonitor()
     if (!name) {
@@ -286,25 +316,22 @@ Panel {
 
   function refreshNightlight() {
     if (setNightlightProc.running) return
+    var nightlightSlider = root.panelPart("nightlightSlider")
     if (nightlightSlider && nightlightSlider.dragging) return
     if (!nightlightProbeProc.running) nightlightProbeProc.running = true
   }
 
   function setNightlight(value) {
     var temp = Model.clampNightlight(value)
-    root.nightlightTemp = temp
     root.pendingNightlightTemp = temp
-    root.nightlightEnabled = Model.nightlightIsOn(temp)
+    root.nightlightError = ""
+    root.nightlightSetFailed = false
     if (setNightlightProc.running) {
       root.nightlightSetQueued = true
       return
     }
     root.nightlightSetQueued = false
-    setNightlightProc.command = ["bash", "-lc",
-      "pgrep -x hyprsunset >/dev/null || { setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 1; }; " +
-      "hyprctl hyprsunset temperature " + temp + " >/dev/null 2>&1; " +
-      "omarchy-shell -q nightlight refresh >/dev/null 2>&1 || true"
-    ]
+    setNightlightProc.command = [root.nightlightCtl, "set", String(temp)]
     setNightlightProc.running = true
   }
 
@@ -351,9 +378,34 @@ Panel {
     mutateSelected(function(m) { m.textPx = stop })
   }
 
-  function captureLive(list) {
-    root.liveMonitors = Model.clone(list || root.monitors)
+  function updateLayoutDirty() {
+    root.layoutDirty = !!(root.liveMonitors && root.liveMonitors.length
+      && !Model.sameLayout(root.liveMonitors, root.monitors))
+  }
+
+  function suppressFormChanges() {
+    root.syncingForm = true
+    formSyncRelease.restart()
+  }
+
+  function acceptLayoutState(list) {
+    var accepted = Model.confirmedDraft(list || [])
+    root.liveMonitors = accepted.original
+    root.monitors = accepted.draft
+    root.layoutDirty = false
+    root.previewMonitors = []
+    root.pendingConfirm = false
+    root.layoutTransaction = "idle"
     root.liveTextPx = Style.font.baseSize
+    revertTick.stop()
+    root.writePanelState(true, false, 0)
+  }
+
+  function mergeIncomingLayout(list) {
+    var merged = Model.reconcileDraft(root.liveMonitors, root.monitors, list || [])
+    root.liveMonitors = merged.original
+    root.monitors = merged.draft
+    root.layoutDirty = merged.dirty
   }
 
   function applyPendingTextSize() {
@@ -377,9 +429,10 @@ Panel {
       root.revertLayout()
       return
     }
-    if (root.liveMonitors && root.liveMonitors.length)
-      root.monitors = Model.clone(root.liveMonitors)
-    root.layoutDirty = false
+    var discarded = Model.discardedDraft(root.liveMonitors)
+    root.liveMonitors = discarded.original
+    root.monitors = discarded.draft
+    root.layoutDirty = discarded.dirty
     root.textSizePreviewIndex = -1
   }
 
@@ -396,13 +449,39 @@ Panel {
       keepName = root.selected.name || ""
     }
     var list = (data && data.monitors) ? Model.clone(data.monitors) : []
-    // The countdown is the preview. A refresh still carries the layout from
-    // before Apply, and copying it in would put HDR, color, and text size back
-    // before Keep or Revert.
-    if (root.pendingConfirm && root.monitors && root.monitors.length)
-      list = root.monitors
-    else
-      root.monitors = list
+    var hasPreview = !!(data && data.pendingRevert && data.transaction === "pending")
+    var finished = !!(data && (data.transaction === "kept" || data.transaction === "reverted"
+      || data.transaction === "expired" || data.transaction === "discarded"
+      || data.transaction === "nothing"))
+    if (finished) {
+      root.acceptLayoutState(list)
+    } else if (data && data.error) {
+      // A refused preview is back on the live layout. Keep the user's draft,
+      // but rebase it on the compositor state returned with the error.
+      root.mergeIncomingLayout(list)
+      root.previewMonitors = []
+      root.layoutTransaction = "idle"
+    } else if (root.layoutTransaction === "external-finish") {
+      // The independent watchdog completed a rollback while this panel was
+      // not driving a Revert request. The returned compositor snapshot is now
+      // both the confirmed state and the visible draft.
+      root.acceptLayoutState(list)
+    } else if (hasPreview) {
+      // A profile can start its own preview. Keep the last confirmed baseline
+      // while showing the proposed layout, just like an Apply from this panel.
+      if (!root.pendingConfirm) {
+        root.monitors = Model.clone(list)
+        root.previewMonitors = Model.clone(root.monitors)
+        root.updateLayoutDirty()
+      }
+      root.layoutTransaction = "preview"
+    } else if (root.pendingConfirm) {
+      // Ignore ordinary Hyprland events during Keep/Revert. Their command
+      // response will settle the draft against the state actually adopted.
+    } else {
+      // Refresh event metadata and ordering without losing edits on any output.
+      root.mergeIncomingLayout(list)
+    }
     root.profiles = (data && data.profiles) ? data.profiles : []
     root.activeProfile = (data && data.active) ? String(data.active) : ""
     root.autoSwitch = !data || data.autoSwitch !== false
@@ -422,6 +501,7 @@ Panel {
     else
       root.conflict = null
     root.scaleKeys = (data && data.scaleKeys) ? data.scaleKeys : ({ status: "" })
+    root.adoptSafety(data)
     if (root.activeProfile && !root.namingProfile) root.profileName = root.activeProfile
     if (root.detectPending) {
       root.detectPending = false
@@ -449,8 +529,6 @@ Panel {
     } else if (root.selectedIndex >= list.length) {
       root.selectedIndex = Math.max(0, list.length - 1)
     }
-    if (!root.layoutDirty && !root.pendingConfirm)
-      root.captureLive(list)
     var key = (data && data.connectedKey) ? String(data.connectedKey) : ""
     var prev = root.lastKey
     if (key) root.lastKey = key
@@ -461,24 +539,31 @@ Panel {
   }
 
   function mutateSelected(fn) {
-    if (!root.selected) return
+    if (!root.selected || root.syncingForm) return
     var next = Model.clone(root.monitors)
     fn(next[root.selectedIndex], next, root.selectedIndex)
     root.monitors = next
-    root.layoutDirty = true
+    root.updateLayoutDirty()
   }
 
   function applyNow(preview) {
+    if (preview && !root.canApply) return
     if (applyProc.running) {
       root.applying = true
       return
     }
-    var payload = JSON.stringify(Model.applyPayload(Model.normalizeOrigin(Model.clone(root.monitors))))
+    var body = Model.applyPayload(Model.normalizeOrigin(Model.clone(root.monitors)))
+    // display-ctl refuses the write if monitors.lua changed since this hash.
+    if (root.safety && root.safety.configHash) body.configHash = String(root.safety.configHash)
+    var payload = JSON.stringify(body)
+    root.applyGotJson = false
     applyProc.command = preview
       ? [root.ctl, "apply", "--preview", payload]
       : [root.ctl, "apply", payload]
     root.applying = true
     if (preview) {
+      root.previewMonitors = Model.clone(root.monitors)
+      root.layoutTransaction = "applying"
       root.pendingConfirm = true
       root.revertLeft = 20
       revertTick.restart()
@@ -587,9 +672,13 @@ Panel {
     // One widget runs per bar, and each used to keep its own 20s countdown.
     // Keep only stopped the bar you clicked, so another bar later restored
     // the text size from its stale pre-Apply value.
-    if (!pending && root.pendingConfirm && !root.isPanelOwner()) {
+    if (!pending && root.pendingConfirm && root.layoutTransaction === "preview") {
+      // The owning bar finished Keep/Revert, or its watchdog expired. Every
+      // other bar reconciles from display-ctl's now-authoritative snapshot.
       revertTick.stop()
       root.pendingConfirm = false
+      root.layoutTransaction = "external-finish"
+      if (!stateProc.running) stateProc.running = true
     }
     if (pending) {
       root.pendingConfirm = true
@@ -636,27 +725,101 @@ Panel {
     Qt.callLater(root.forceShowPanel)
   }
 
+  function adoptSafety(data) {
+    if (data && data.safety) root.safety = data.safety
+    root.safetyWarnings = (data && data.warnings) ? data.warnings : []
+    if (data && data.error) {
+      root.safetyError = data.error
+      root.safetyPlan = data.plan || null
+      // An optimistic countdown started in applyNow has nothing to count
+      // down to when display-ctl refused or rolled back.
+      if (root.pendingConfirm && !data.pendingRevert) {
+        revertTick.stop()
+        root.pendingConfirm = false
+        root.previewMonitors = []
+        root.layoutTransaction = "idle"
+        root.writePanelState(true, false, 0)
+        // applyDraft sets the text size before display-ctl answers; a
+        // refused or undone Apply puts the previous size back too.
+        root.restoreLiveTextSize()
+      }
+    } else if (data && data.transaction) {
+      root.safetyError = null
+      root.safetyPlan = null
+    }
+    // A profile applied by display-ctl starts its own preview: show Keep.
+    if (data && data.pendingRevert && data.transaction === "pending" && !root.pendingConfirm) {
+      var left = Math.ceil(Number(data.pendingRevert.deadline || 0) - Date.now() / 1000)
+      root.pendingConfirm = true
+      root.revertLeft = Math.max(1, Math.min(30, left))
+      revertTick.restart()
+      root.claimPanelOwner()
+      root.writePanelState(true, true, Number(data.pendingRevert.deadline || 0))
+      if (!root.opened) root.open()
+    }
+  }
+
+  function safetyText() {
+    var e = root.safetyError
+    if (!e) return ""
+    var lines = [String(e.message || "")]
+    var d = e.details || {}
+    var rows = d.mismatches || d.monitors || []
+    for (var i = 0; i < rows.length && i < 6; i++) {
+      var r = rows[i]
+      if (r.field) lines.push(r.monitor + ": " + r.field + " wanted " + JSON.stringify(r.wanted) + ", got " + JSON.stringify(r.got))
+      else lines.push(r.monitor + ": " + r.problem + (r.requested ? " (" + r.requested + ")" : ""))
+    }
+    return lines.join("\n")
+  }
+
+  function planText() {
+    var p = root.safetyPlan
+    if (!p) return ""
+    var lines = []
+    for (var i = 0; i < (p.files || []).length; i++)
+      lines.push("Will " + p.files[i].action + " in " + p.files[i].path + ". Lines outside it stay as they are.")
+    for (var j = 0; j < (p.overridden || []).length; j++)
+      lines.push("Line " + p.overridden[j].line + " (" + (p.overridden[j].output || "fallback") + ") is outranked by Screens and stays in the file.")
+    for (var k = 0; k < (p.inherited || []).length; k++)
+      lines.push("Line " + p.inherited[k].line + " shares its output name with Screens, so " + p.inherited[k].fields.join(", ") + " still apply.")
+    for (var m = 0; m < (p.managers || []).length; m++)
+      lines.push(p.managers[m].name + ": " + p.managers[m].why)
+    if (p.blocked) lines.push(String(p.blocked.message || ""))
+    return lines.join("\n")
+  }
+
+  function allowAndApply() {
+    var hash = root.safetyPlan && root.safetyPlan.configHash ? String(root.safetyPlan.configHash) : ""
+    root.consentPending = true
+    consentProc.command = [root.ctl, "consent", "grant", hash]
+    consentProc.running = true
+  }
+
+  function dismissSafety() {
+    root.safetyError = null
+    root.safetyPlan = null
+  }
+
   function applyDraft() {
+    if (!root.canApply) return
     applyNow(true)
     root.applyPendingTextSize()
   }
 
   function keepLayout() {
+    if (!root.pendingConfirm || root.applying) return
     revertTick.stop()
-    root.pendingConfirm = false
-    root.layoutDirty = false
-    root.captureLive(root.monitors)
-    root.writePanelState(true, false, 0)
+    root.layoutTransaction = "keeping"
+    root.applying = true
     keepProc.command = [root.ctl, "confirm"]
     if (!keepProc.running) keepProc.running = true
   }
 
   function revertLayout() {
+    if (root.applying) return
     revertTick.stop()
-    root.pendingConfirm = false
-    root.layoutDirty = false
-    if (root.liveMonitors && root.liveMonitors.length)
-      root.monitors = Model.clone(root.liveMonitors)
+    root.layoutTransaction = "reverting"
     root.restoreLiveTextSize()
     if (revertProc.running) return
     revertProc.command = [root.ctl, "revert"]
@@ -691,7 +854,7 @@ Panel {
 
   function setScale(scale, reveal) {
     root.resizeSelected(function(m) { m.scale = Math.round(Number(scale) * 100) / 100 })
-    if (reveal) Qt.callLater(function() { root.revealItem(scaleSection) })
+    if (reveal) Qt.callLater(function() { root.revealItem(root.panelPart("scaleSection")) })
   }
 
   function setTransform(value) {
@@ -732,7 +895,10 @@ Panel {
       if (m.minLuminance === undefined || Number(m.minLuminance) < 0)
         m.minLuminance = 0
     })
-    if (n > 0) Qt.callLater(function() { root.revealItem(hdrTuneSection.visible ? hdrTuneSection : hdrRow) })
+    if (n > 0) Qt.callLater(function() {
+      var hdrTuneSection = root.panelPart("hdrTuneSection")
+      root.revealItem(hdrTuneSection && hdrTuneSection.visible ? hdrTuneSection : root.panelPart("hdrRow"))
+    })
   }
 
   function setBitdepth(value) {
@@ -755,11 +921,11 @@ Panel {
   }
 
   function setSdrSaturation(value) {
-    if (!root.selected) return
+    if (!root.selected || root.syncingForm) return
     var next = Model.clone(root.monitors)
     next[root.selectedIndex].sdrSaturation = Math.max(0.5, Math.min(2.0, Math.round(Number(value) * 20) / 20))
     root.monitors = next
-    root.layoutDirty = true
+    root.updateLayoutDirty()
   }
 
   function setSdrEotf(value) {
@@ -767,30 +933,38 @@ Panel {
   }
 
   function setSdrMin(value, apply) {
-    if (!root.selected) return
+    if (!root.selected || root.syncingForm) return
     var next = Model.clone(root.monitors)
     next[root.selectedIndex].sdrMinLuminance = Math.max(0, Math.min(0.2, Number(value)))
     root.monitors = next
-    root.layoutDirty = true
+    root.updateLayoutDirty()
   }
 
   function setSdrMax(value, apply) {
-    if (!root.selected) return
+    if (!root.selected || root.syncingForm) return
     var next = Model.clone(root.monitors)
     next[root.selectedIndex].sdrMaxLuminance = Math.max(40, Math.min(400, Math.round(Number(value))))
     root.monitors = next
-    root.layoutDirty = true
+    root.updateLayoutDirty()
   }
 
   function setSdrBrightness(value, apply) {
-    if (!root.selected) return
+    if (!root.selected || root.syncingForm) return
     var next = Model.clone(root.monitors)
     next[root.selectedIndex].sdrBrightness = Math.max(0.8, Math.min(2.0, Math.round(Number(value) * 20) / 20))
     root.monitors = next
-    root.layoutDirty = true
+    root.updateLayoutDirty()
+  }
+
+  // The panel's content is built the first time it opens (panelContent),
+  // so the parts of it that code out here reaches are null until then.
+  function panelPart(name) {
+    var content = panelContent.item
+    return content ? content[name] : null
   }
 
   function revealItem(item) {
+    var panelFlick = root.panelPart("panelFlick")
     if (!item || !panelFlick) return
     if (panelFlick.contentHeight <= panelFlick.height) return
     var y = item.mapToItem(panelFlick.contentItem, 0, 0).y
@@ -844,7 +1018,7 @@ Panel {
     var next = Model.clone(root.monitors)
     next[index].enabled = true
     root.monitors = next
-    root.layoutDirty = true
+    root.updateLayoutDirty()
   }
 
   function setMirror(name) {
@@ -873,6 +1047,7 @@ Panel {
     root.namingProfile = true
     if (!root.profileName) root.profileName = root.activeProfile
     Qt.callLater(function() {
+      var profileNameField = root.panelPart("profileNameField")
       if (profileNameField) profileNameField.forceActiveFocus()
     })
   }
@@ -915,6 +1090,7 @@ Panel {
       root.pendingProfile = name
       return
     }
+    root.applyGotJson = false
     applyProc.command = [root.ctl, "profile", "apply", name]
     root.applying = true
     applyProc.running = true
@@ -1115,8 +1291,6 @@ Panel {
     else if (root.layoutDirty) root.undoDraft()
   }
 
-  onSelectedIndexChanged: if (root.opened) root.refreshBrightness()
-
   readonly property int screenCount: Quickshell.screens ? Quickshell.screens.length : 0
   onScreenCountChanged: {
     if (root.stickyPanel || root.pendingConfirm) {
@@ -1143,6 +1317,36 @@ Panel {
       root.startResumeRetry()
       if (remapOwner) Qt.callLater(root.remountPanel)
     }
+  }
+
+  // The calls Omarchy makes to its Display panel (Super+Ctrl+D, the shortcuts
+  // menu, scripts) reach this plugin while it stands in for Display.
+  IpcHandler {
+    enabled: root.isFocusedBar
+    target: "omarchy.monitor"
+    function brightness(percent: string): string {
+      root.setBrightness(Number(percent))
+      return "got " + root.pendingBrightnessPercent
+    }
+    function state(): string {
+      var displays = []
+      for (var i = 0; i < root.monitors.length; i++) {
+        var m = root.monitors[i]
+        displays.push({ name: m.name, enabled: m.enabled !== false, width: m.width, height: m.height })
+      }
+      return JSON.stringify({
+        brightness: root.brightnessPercent,
+        brightnessAvailable: root.brightnessAvailable,
+        focusedMonitor: root.brightnessMonitor(),
+        scale: root.selected ? String(root.selected.scale) : "",
+        displays: displays
+      })
+    }
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
   }
 
   IpcHandler {
@@ -1212,6 +1416,12 @@ Panel {
   }
 
   Timer {
+    id: formSyncRelease
+    interval: 0
+    onTriggered: root.syncingForm = false
+  }
+
+  Timer {
     id: revertTick
     interval: 1000
     repeat: true
@@ -1256,7 +1466,10 @@ Panel {
         if (root.stickyPanel || root.pendingConfirm)
           root.armDismissGuard()
         root.applying = false
-        try { root.adopt(JSON.parse(text)) }
+        try {
+          root.adopt(JSON.parse(text))
+          root.applyGotJson = true
+        }
         catch (e) { root.refresh() }
         if (root.pendingProfile) {
           var nextProfile = root.pendingProfile
@@ -1275,7 +1488,31 @@ Panel {
     onExited: function(code) {
       if (code !== 0) {
         root.applying = false
-        root.refresh()
+        // display-ctl prints a snapshot with the reason when it refuses or
+        // rolls back; refreshing over it would also drop the user's draft.
+        Qt.callLater(function() { if (!root.applyGotJson) root.refresh() })
+      }
+    }
+  }
+
+  Process {
+    id: consentProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var ok = false
+        try {
+          var data = JSON.parse(text)
+          ok = !data.error
+          root.adopt(data)
+        } catch (e) { root.refresh() }
+        var go = root.consentPending && ok
+        root.consentPending = false
+        if (go) {
+          root.safetyError = null
+          root.safetyPlan = null
+          root.applyDraft()
+        }
       }
     }
   }
@@ -1289,6 +1526,10 @@ Panel {
         catch (e) { root.refresh() }
       }
     }
+    onExited: function(code) {
+      root.applying = false
+      if (code !== 0) root.refresh()
+    }
   }
 
   Process {
@@ -1296,6 +1537,7 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        var brightnessSlider = root.panelPart("brightnessSlider")
         if (brightnessSlider && brightnessSlider.dragging) return
         var line = String(text || "").trim().split("\n")[0]
         var n = parseInt(line, 10)
@@ -1379,17 +1621,43 @@ Panel {
   Process {
     id: nightlightProbeProc
     command: ["omarchy-toggle-nightlight", "--status"]
+    onExited: (code, status) => {
+      if (code !== 0) {
+        console.warn("Screens could not read Night Light status", code, status)
+        root.nightlightError = "Night Light status could not be read."
+        if (root.nightlightStatusKnown) {
+          root.nightlightTemp = root.confirmedNightlightTemp
+          root.nightlightEnabled = root.confirmedNightlightEnabled
+        }
+      }
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        var nightlightSlider = root.panelPart("nightlightSlider")
         if (nightlightSlider && nightlightSlider.dragging) return
         try {
           var data = JSON.parse(text || "{}")
           var t = data.temperature
           if (t === null || t === undefined || t === "") return
-          root.nightlightTemp = Model.clampNightlight(t)
-          root.nightlightEnabled = Model.nightlightIsOn(root.nightlightTemp)
-        } catch (e) {}
+          root.confirmedNightlightTemp = Model.clampNightlight(t)
+          root.confirmedNightlightEnabled = Model.nightlightIsOn(root.confirmedNightlightTemp)
+          root.nightlightStatusKnown = true
+          if (!(nightlightSlider && nightlightSlider.dragging)) {
+            root.nightlightTemp = root.confirmedNightlightTemp
+            root.nightlightEnabled = root.confirmedNightlightEnabled
+          }
+          if (root.nightlightSetFailed && root.confirmedNightlightTemp !== root.pendingNightlightTemp)
+            root.nightlightError = "Night Light stayed at " + root.confirmedNightlightTemp + "K."
+          else root.nightlightError = ""
+          root.nightlightSetFailed = false
+        } catch (e) {
+          root.nightlightError = "Night Light returned an unreadable status."
+          if (root.nightlightStatusKnown) {
+            root.nightlightTemp = root.confirmedNightlightTemp
+            root.nightlightEnabled = root.confirmedNightlightEnabled
+          }
+        }
       }
     }
   }
@@ -1397,6 +1665,18 @@ Panel {
   Process {
     id: setNightlightProc
     stdout: StdioCollector { waitForEnd: true }
+    onExited: (code, status) => {
+      if (code === 0) {
+        // The command's exit status is necessary, but the effective status
+        // probe remains authoritative for the control's displayed value.
+        if (!nightlightProbeProc.running) nightlightProbeProc.running = true
+      } else {
+        root.nightlightSetFailed = true
+        console.warn("Screens could not change Night Light", code, status)
+        root.nightlightError = "Night Light change failed; checking the active setting."
+        if (!nightlightProbeProc.running) nightlightProbeProc.running = true
+      }
+    }
     onRunningChanged: {
       if (running) return
       if (root.nightlightSetQueued) root.setNightlight(root.pendingNightlightTemp)
@@ -1432,19 +1712,31 @@ Panel {
     }
   }
 
+  // Screens stands in for Omarchy's Display (manifest omarchy.clonedFrom), so
+  // the button looks and scrolls like Display's: same glyph, and the wheel
+  // steps the brightness with the shell's OSD.
+  property real wheelAccumulator: 0
+
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰕴"
-    iconComponent: Component {
-      ScreenMark {
-        implicitWidth: button.fontSize
-        implicitHeight: button.fontSize
-        foreground: button.foreground
-      }
-    }
+    text: Quickshell.screens.length > 1 ? "󰍺" : "󰍹"
+    tooltipText: "Display"
     onPressed: function(b) { root.toggle() }
+    onWheelMoved: function(delta) {
+      if (!root.brightnessAvailable) return
+      var wheel = Util.wheelSteps(root.wheelAccumulator, delta)
+      root.wheelAccumulator = wheel.remainder
+      if (wheel.steps === 0) return
+      root.setBrightness(root.brightnessPercent + wheel.steps * 5)
+      root.showBrightnessOsd(root.brightnessPercent)
+    }
+  }
+
+  function showBrightnessOsd(percent) {
+    if (!root.bar || !root.bar.shell) return
+    root.bar.shell.summon("omarchy.osd", JSON.stringify({ icon: "brightness", value: percent }))
   }
 
   KeyboardPanel {
@@ -1453,12 +1745,45 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    focusTarget: keyCatcher
+    focusTarget: panelContent.item
     contentWidth: panel.fittedContentWidth(Style.space(480))
-    contentHeight: panel.fittedContentHeight(panelColumn.implicitHeight)
+    contentHeight: panel.fittedContentHeight(panelContent.item ? panelContent.item.implicitHeight : 0)
+    onOpenChanged: if (open) panelContent.built = true
+
+    // Built the first time the panel opens, then kept, instead of on every
+    // monitor at shell start: a built panel re-evaluates all of its bindings
+    // on each theme change, even while closed. A latched Loader rather than
+    // KeyboardPanel's `content` (Omarchy 4.5+) so older shells keep working.
+    Loader {
+      id: panelContent
+      property bool built: false
+      anchors.fill: parent
+      focus: true
+      active: built || panel.open
+      sourceComponent: panelBody
+      onLoaded: {
+        // KeyboardPanel may have looked for focusTarget before this opening
+        // built it, so hand the keys over here as well.
+        if (panel.open) Qt.callLater(function() {
+          if (panel.open && panelContent.item) panelContent.item.forceActiveFocus()
+        })
+      }
+    }
+  }
+
+  Component {
+    id: panelBody
 
     PanelKeyCatcher {
       id: keyCatcher
+      property alias panelFlick: panelFlick
+      property alias brightnessSlider: brightnessSlider
+      property alias nightlightSlider: nightlightSlider
+      property alias scaleSection: scaleSection
+      property alias hdrRow: hdrRow
+      property alias hdrTuneSection: hdrTuneSection
+      property alias profileNameField: profileNameField
+      implicitHeight: panelColumn.implicitHeight
       anchors.fill: parent
       blocked: {
         var win = panel.QsWindow ? panel.QsWindow.window : null
@@ -1503,6 +1828,91 @@ Panel {
           id: panelColumn
           width: panelFlick.width
           spacing: Style.space(10)
+
+          Column {
+            id: safetyBanner
+            readonly property string blockStatus: (root.safety && root.safety.block) ? String(root.safety.block.status || "") : ""
+            visible: !!root.safetyError || root.safetyWarnings.length > 0
+              || blockStatus === "edited" || blockStatus === "damaged"
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              visible: text !== ""
+              text: root.safetyError ? root.safetyText()
+                : ((safetyBanner.blockStatus === "edited" || safetyBanner.blockStatus === "damaged")
+                  ? String(root.safety.block.message || "") : "")
+              color: root.screenFg
+              font.family: root.screenFont
+              font.pixelSize: Style.font.caption
+            }
+
+            Text {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              visible: !!root.safetyPlan
+              text: root.planText()
+              color: root.screenFg
+              opacity: 0.8
+              font.family: root.screenFont
+              font.pixelSize: Style.font.caption
+            }
+
+            Text {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              visible: root.safetyWarnings.length > 0
+              text: {
+                var out = []
+                for (var i = 0; i < root.safetyWarnings.length; i++) {
+                  var w = root.safetyWarnings[i]
+                  out.push(w.monitor + ": " + w.field + " is " + w.got + " (asked for " + w.wanted + ")")
+                }
+                return out.join("\n")
+              }
+              color: root.screenFg
+              opacity: 0.8
+              font.family: root.screenFont
+              font.pixelSize: Style.font.caption
+            }
+
+            Row {
+              spacing: Style.space(8)
+
+              Button {
+                visible: !!(root.safetyError && root.safetyError.code === "consent_required"
+                  && root.safetyPlan && !root.safetyPlan.blocked)
+                text: "Allow and apply"
+                fontSize: Style.font.caption
+                fontFamily: root.screenFont
+                foreground: root.screenFg
+                bordered: true
+                horizontalPadding: Style.space(10)
+                verticalPadding: Style.space(4)
+                tooltipText: "Let Screens keep its own block at the end of monitors.lua. Your lines stay where they are, and Apply still waits for Keep."
+                onClicked: root.allowAndApply()
+              }
+
+              Button {
+                text: (root.safetyError && root.safetyError.code === "consent_required") ? "Not now" : "Got it"
+                fontSize: Style.font.caption
+                fontFamily: root.screenFont
+                foreground: root.screenFg
+                bordered: true
+                horizontalPadding: Style.space(10)
+                verticalPadding: Style.space(4)
+                onClicked: {
+                  root.dismissSafety()
+                  root.safetyWarnings = []
+                }
+              }
+            }
+          }
 
           Column {
             visible: !!(root.conflict && !root.conflictDismissed)
@@ -1587,7 +1997,7 @@ Panel {
               spacing: Style.space(2)
 
               Text {
-                text: "Screens"
+                text: "Display"
                 color: root.screenFg
                 font.family: root.screenFont
                 font.pixelSize: Style.font.title
@@ -1646,6 +2056,9 @@ Panel {
           }
 
           Item {
+            // Pixel Care (bar dimming) is outside this fork's scope; the row
+            // only shows for someone who already turned it on, so they can turn it off.
+            visible: root.barCareOpen || !!(root.barCare && root.barCare.enabled)
             width: parent.width
             implicitHeight: Math.max(pixelCareLabel.implicitHeight, pixelCareBtn.implicitHeight)
 
@@ -1969,6 +2382,16 @@ Panel {
                   onClicked: root.applyProfile(root.firstProfileName())
                 }
               }
+
+              Text {
+                visible: root.nightlightError.length > 0
+                width: parent.width
+                text: root.nightlightError
+                color: root.screenFg
+                wrapMode: Text.Wrap
+                font.family: root.screenFont
+                font.pixelSize: Style.font.caption
+              }
             }
 
             Row {
@@ -2241,7 +2664,7 @@ Panel {
                   root.guideX = null
                   root.guideY = null
                   root.monitors = Model.normalizeOrigin(Model.clone(root.monitors))
-                  root.layoutDirty = true
+                  root.updateLayoutDirty()
                 }
               }
 
@@ -2250,6 +2673,9 @@ Panel {
           }
 
           Text {
+            // Workspace names and icons need the Screens workspace widget,
+            // which this fork does not install; Omarchy's own widget is in use.
+            visible: root.manageWorkspaces
             width: parent.width
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
@@ -3049,7 +3475,7 @@ Panel {
 
       Rectangle {
         id: applyDock
-        visible: root.layoutDirty || root.pendingConfirm
+        visible: root.layoutDirty || root.pendingConfirm || !!root.safetyError
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -3073,12 +3499,19 @@ Panel {
           anchors.bottomMargin: Style.space(8)
           spacing: Style.space(6)
 
+          // A refused or undone Apply is reported here, next to the button the
+          // user just pressed, not only in the banner at the top of the panel.
           Text {
             width: parent.width
             wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
             text: root.pendingConfirm
               ? ("Keep this layout? Reverting in " + root.revertLeft + "s")
-              : "Apply to preview on the displays. Undo throws the panel changes away."
+              : (root.safetyError
+                ? (root.needsConsent
+                  ? "Screens has not been allowed to edit monitors.lua yet. Allow it to try this layout; nothing is saved until Keep."
+                  : root.safetyText())
+                : "Apply to preview on the displays. Undo throws the panel changes away.")
             color: root.screenFg
             font.family: root.screenFont
             font.pixelSize: Style.font.caption
@@ -3089,14 +3522,27 @@ Panel {
             spacing: Style.space(8)
 
             Button {
-              visible: !root.pendingConfirm
+              visible: !root.pendingConfirm && root.needsConsent
+              width: (parent.width - parent.spacing) / 2
+              text: "Allow and apply"
+              fontSize: Style.font.caption
+              fontFamily: root.screenFont
+              foreground: root.screenFg
+              bordered: true
+              active: true
+              tooltipText: "Let Screens keep its own block at the end of monitors.lua, then try this layout live. Your lines stay as they are."
+              onClicked: root.allowAndApply()
+            }
+
+            Button {
+              visible: !root.pendingConfirm && !root.needsConsent
               width: (parent.width - parent.spacing) / 2
               text: "Apply"
               fontSize: Style.font.caption
               fontFamily: root.screenFont
               foreground: root.screenFg
               bordered: true
-              active: true
+              active: root.canApply
               tooltipText: "Preview on the displays. Reverts in 20 seconds unless you Keep."
               onClicked: root.applyDraft()
             }
@@ -3139,7 +3585,7 @@ Panel {
         }
       }
     }
-    }
+  }
 
   Loader {
     active: root.identifying && !!root.identifyScreen

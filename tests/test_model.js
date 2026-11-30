@@ -164,6 +164,78 @@ assert.strictEqual(Model.paintedBarBackground(null, fallback), fallback)
 assert.strictEqual(Model.paintedBarBackground({ background: "#bg" }, fallback), "#bg")
 assert.strictEqual(Model.paintedBarBackground({}, fallback), fallback)
 
+const cleanDraft = [
+  { name: "DP-2", identity: "panel_alpha", enabled: true, mode: "1920x1080@60", x: 2560, y: 0,
+    scale: 1, transform: 0, resolutions: [{ id: "1920x1080", refreshes: [{ id: "1920x1080@60" }] }] },
+  { name: "DP-3", identity: "panel_beta", enabled: true, mode: "2560x1080@120", x: 0, y: 0,
+    scale: 1, transform: 0, resolutions: [{ id: "2560x1080", refreshes: [{ id: "2560x1080@120" }] }] },
+]
+const reorderedAndRefreshed = JSON.parse(JSON.stringify(cleanDraft)).reverse()
+reorderedAndRefreshed[0].focused = true
+reorderedAndRefreshed[0].availableModes = ["noise"]
+assert.ok(Model.sameLayout(cleanDraft, reorderedAndRefreshed))
+assert.ok(Model.validLayout(cleanDraft))
+const changedThenRestored = JSON.parse(JSON.stringify(cleanDraft))
+changedThenRestored[0].mode = "1920x1080@75"
+assert.ok(!Model.sameLayout(cleanDraft, changedThenRestored))
+changedThenRestored[0].mode = "1920x1080@60"
+assert.ok(Model.sameLayout(cleanDraft, changedThenRestored))
+changedThenRestored[0].mode = "1920x1080@75"
+assert.ok(!Model.validLayout(changedThenRestored))
+
+const draftBase = JSON.parse(JSON.stringify(cleanDraft))
+draftBase[0].refresh = 60
+draftBase[0].focused = false
+draftBase[1].refresh = 120
+draftBase[1].focused = true
+let draftState = Model.confirmedDraft(draftBase)
+let selected = "panel_alpha"
+selected = "panel_beta"
+assert.ok(!draftState.dirty, "changing selection alone is not an edit")
+
+function editDraft(key, field, value) {
+  const item = draftState.draft.find((m) => m.identity === key)
+  item[field] = value
+  draftState.dirty = !Model.sameLayout(draftState.original, draftState.draft)
+}
+
+editDraft("panel_alpha", "mode", "1920x1080@75")
+assert.ok(draftState.dirty, "an edit marks the draft pending")
+selected = "panel_beta"
+editDraft("panel_beta", "scale", 1.25)
+selected = "panel_alpha"
+assert.strictEqual(draftState.draft.find((m) => m.identity === "panel_alpha").mode, "1920x1080@75",
+  "switching back restores this output's own draft")
+assert.strictEqual(draftState.draft.find((m) => m.identity === "panel_beta").scale, 1.25,
+  "another output keeps its independent draft")
+
+editDraft("panel_alpha", "mode", "1920x1080@60")
+assert.ok(draftState.dirty, "restoring one output leaves another output's edit pending")
+editDraft("panel_beta", "scale", 1)
+assert.ok(!draftState.dirty, "restoring all originals clears pending state")
+
+editDraft("panel_alpha", "mode", "1920x1080@75")
+const eventSnapshot = JSON.parse(JSON.stringify(draftState.original)).reverse()
+eventSnapshot[0].focused = false
+eventSnapshot[0].availableModes = ["changed by refresh"]
+eventSnapshot.find((m) => m.identity === "panel_alpha").focused = true
+draftState = Model.reconcileDraft(draftState.original, draftState.draft, eventSnapshot)
+assert.ok(draftState.dirty, "Hyprland refresh keeps the real edit pending")
+assert.strictEqual(draftState.draft.find((m) => m.identity === "panel_alpha").mode, "1920x1080@75",
+  "Hyprland refresh does not overwrite the edited value")
+assert.strictEqual(draftState.draft.find((m) => m.identity === "panel_alpha").focused, true,
+  "Hyprland refresh still updates unedited live metadata")
+
+const previewSent = JSON.parse(JSON.stringify(draftState.draft))
+const keptState = Model.confirmedDraft(previewSent)
+assert.ok(!keptState.dirty, "Keep makes the adopted preview the new confirmed baseline")
+assert.ok(Model.sameLayout(keptState.original, keptState.draft))
+const revertedState = Model.discardedDraft(draftState.original)
+assert.ok(!revertedState.dirty, "Revert restores the confirmed baseline")
+assert.ok(Model.sameLayout(revertedState.original, revertedState.draft))
+const cancelledState = Model.discardedDraft(draftState.original)
+assert.ok(!cancelledState.dirty, "canceling an edit discards the draft")
+
 assert.strictEqual(Model.barFontFamily(null, "Omarchy"), "Omarchy")
 assert.strictEqual(Model.barFontFamily({ fontFamily: null }, "Omarchy"), "Omarchy")
 assert.strictEqual(Model.barFontFamily({ fontFamily: "" }, "Omarchy"), "Omarchy")

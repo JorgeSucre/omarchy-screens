@@ -18,6 +18,7 @@ Item {
   property bool panelMapped: false
   property string panelScreen: ""
   property bool pendingConfirm: false
+  property bool recoverAgain: false
   property int revertLeft: 0
 
   readonly property var bar: shell && shell.bar ? shell.bar : null
@@ -48,16 +49,21 @@ Item {
     var vals = Hyprland.monitors && Hyprland.monitors.values
     return vals ? vals.length : 0
   }
-  property int recoverTries: 0
-
   function requestRecover() {
-    root.recoverTries = 0
-    recoverRetry.restart()
-    if (!recoverProc.running) recoverProc.running = true
+    if (recoverProc.running) {
+      root.recoverAgain = true
+      return
+    }
+    // Coalesce bursts of compositor events into one read/repair request.
+    // Repeated blind retries raced Omarchy's clamshell watcher and could
+    // reload monitor rules while the connector state was still settling.
+    recoverDebounce.restart()
   }
 
+  // Loading the plugin must not change the user's config. Screens used to run
+  // `display-ctl claim` here, which rewrote monitors.lua, bindings.lua and
+  // shell.json. The panel now inspects read-only and asks before the first write.
   Component.onCompleted: {
-    if (!claimProc.running) claimProc.running = true
     Qt.callLater(root.applyCareVisuals)
     Qt.callLater(root.requestRecover)
   }
@@ -68,28 +74,25 @@ Item {
   onBarChanged: root.applyCareVisuals()
 
   Process {
-    id: claimProc
-    command: [root.ctl, "claim"]
-    stdout: StdioCollector { waitForEnd: true }
-  }
-
-  Process {
     id: recoverProc
     command: [root.ctl, "recover-internal"]
     stdout: StdioCollector { waitForEnd: true }
+    onExited: (code, status) => {
+      if (code !== 0) console.warn("Screens internal-display recovery failed", code, status)
+      if (root.recoverAgain) {
+        root.recoverAgain = false
+        recoverDebounce.restart()
+      }
+    }
   }
 
   Timer {
-    id: recoverRetry
-    interval: 800
-    repeat: true
+    id: recoverDebounce
+    interval: 300
+    repeat: false
     onTriggered: {
-      root.recoverTries += 1
-      if (root.recoverTries >= 8) {
-        running = false
-        return
-      }
-      if (!recoverProc.running) recoverProc.running = true
+      if (recoverProc.running) root.recoverAgain = true
+      else recoverProc.running = true
     }
   }
 
