@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import stat
 import unittest
 from importlib.machinery import SourceFileLoader
 
@@ -58,22 +59,22 @@ class WorkspacePlan(unittest.TestCase):
         self.ctl.BACKUP_DIR = self.tmp.name
         self.left = {
             "name": "DP-4",
-            "description": "HYC CO. LTD. DUAL-DVI",
+            "description": "Example Panel D",
             "label": "HYC",
             "enabled": True,
             "x": 0,
             "y": 226,
-            "identity": "desc:HYC CO. LTD. DUAL-DVI",
+            "identity": "desc:Example Panel D",
             "mirror": "",
         }
         self.right = {
             "name": "HDMI-A-1",
-            "description": "LG Electronics LG TV SSCR2 0x01010101",
+            "description": "Example Display Television Unit 003",
             "label": "LG TV",
             "enabled": True,
             "x": 2560,
             "y": 0,
-            "identity": "desc:LG Electronics LG TV SSCR2 0x01010101",
+            "identity": "desc:Example Display Television Unit 003",
             "mirror": "",
         }
 
@@ -108,7 +109,7 @@ class WorkspacePlan(unittest.TestCase):
         self.assertEqual(lines, [])
         block = "\n".join(self.ctl.managed_block_lines([self.left, self.right]))
         self.assertNotIn("hl.workspace_rule(", block)
-        self.assertIn("LG Electronics LG TV", block)
+        self.assertIn("Example Display Television Unit 003", block)
         self.assertIn('hl.monitor({ output = ""', block)
 
     def test_custom_plan_is_kept_on_write(self):
@@ -158,18 +159,18 @@ class WorkspacePlan(unittest.TestCase):
 
     def test_undock_keeps_pins_for_absent_monitors(self):
         self.ctl.write_workspaces_json(True, [
-            {"name": "DVI-I-2", "identity": "desc:Samsung A", "label": "Samsung A", "ids": [1, 2, 3, 4, 5]},
-            {"name": "DVI-I-1", "identity": "desc:Samsung B", "label": "Samsung B", "ids": [6, 7, 8, 9, 10]},
-            {"name": "eDP-1", "identity": "desc:Sharp", "label": "Sharp", "ids": []},
+            {"name": "DVI-I-2", "identity": "desc:Example Panel A", "label": "Example Panel A", "ids": [1, 2, 3, 4, 5]},
+            {"name": "DVI-I-1", "identity": "desc:Example Panel B", "label": "Example Panel B", "ids": [6, 7, 8, 9, 10]},
+            {"name": "eDP-1", "identity": "desc:Example Internal Panel", "label": "Example Internal Panel", "ids": []},
         ], {})
         laptop = {
             "name": "eDP-1",
-            "identity": "desc:Sharp",
-            "description": "Sharp",
+            "identity": "desc:Example Internal Panel",
+            "description": "Example Internal Panel",
             "enabled": True,
             "x": 0,
             "y": 0,
-            "label": "Sharp",
+            "label": "Example Internal Panel",
             "mirror": "",
         }
         plan = self.ctl.plan_for_write([laptop])
@@ -214,6 +215,7 @@ class WorkspaceHandoff(unittest.TestCase):
         self.ctl.LAYOUTS_DIR = os.path.join(self.tmp.name, "layouts")
         os.makedirs(self.ctl.LAYOUTS_DIR, exist_ok=True)
         self.ctl.reload_hypr = lambda: None
+        self.ctl.consent_state = lambda store=None: "granted"
         self.ctl.save_store({"manageWorkspaces": True, "workspaceLayouts": {"1": "tile"}})
         self.ctl.write_workspaces_json(True, [
             {"name": "eDP-1", "ids": [1, 2, 3, 4, 5]},
@@ -222,8 +224,8 @@ class WorkspaceHandoff(unittest.TestCase):
             fh.write(
                 "-- BEGIN im0001gt.screens\n"
                 'hl.monitor({ output = "eDP-1", mode = "1920x1200@60", position = "0x0", scale = 1 })\n'
-                'hl.monitor({ output = "desc:LG Electronics LG HDR 4K 0x0006B200", mode = "2560x1440@60", position = "0x0", scale = 1 })\n'
-                'hl.workspace_rule({ workspace = "6", monitor = "desc:LG Electronics LG HDR 4K 0x0006B200", persistent = true })\n'
+                'hl.monitor({ output = "desc:Example TV Electronics LG HDR 4K 0x0006B200", mode = "2560x1440@60", position = "0x0", scale = 1 })\n'
+                'hl.workspace_rule({ workspace = "6", monitor = "desc:Example TV Electronics LG HDR 4K 0x0006B200", persistent = true })\n'
                 "-- END im0001gt.screens\n"
             )
         with open(os.path.join(self.ctl.LAYOUTS_DIR, "1.lua"), "w", encoding="utf-8") as fh:
@@ -328,10 +330,12 @@ class WorkspaceHandoff(unittest.TestCase):
 
     def test_layout_command_does_not_rewrite_omarchy_mode_file(self):
         path = os.path.join(self.ctl.LAYOUTS_DIR, "1.lua")
-        before = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            before = fh.read()
         rc = self.ctl.set_workspace_layout(1, "scroll")
         self.assertEqual(rc, 0)
-        self.assertEqual(open(path, encoding="utf-8").read(), before)
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
         self.assertFalse(os.path.isfile(os.path.join(self.ctl.LAYOUTS_DIR, "4.lua")))
 
 
@@ -423,6 +427,9 @@ class FreshWrite(unittest.TestCase):
         self.ctl.MONITORS_LUA = os.path.join(self.tmp, "monitors.lua")
         self.ctl.BACKUP_DIR = os.path.join(self.tmp, "state")
         self.ctl.ORIGINAL_BACKUP = os.path.join(self.ctl.BACKUP_DIR, "original-monitors.lua")
+        self.ctl.PROFILES_PATH = os.path.join(self.ctl.BACKUP_DIR, "profiles.json")
+        # These tests cover what a write produces, after the user said yes.
+        self.ctl.consent_state = lambda store=None: "granted"
         leftover = """local omarchy_gdk_scale = 4
 local omarchy_monitor_scale = 4
 hl.env("GDK_SCALE", tostring(omarchy_gdk_scale))
@@ -440,7 +447,7 @@ hl.monitor({ output = "eDP-1", mode = "1920x1200@60", position = "0x0", scale = 
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_write_replaces_leftover_and_backs_up(self):
+    def test_write_keeps_user_rules_and_backs_up(self):
         monitors = [{
             "name": "eDP-1",
             "mode": "1920x1200@59.95",
@@ -451,8 +458,10 @@ hl.monitor({ output = "eDP-1", mode = "1920x1200@60", position = "0x0", scale = 
             "vrr": 0,
         }]
         text = self.ctl.write_monitors_lua(monitors)
-        self.assertNotIn("omarchy_monitor_scale", text)
-        self.assertIn("BEGIN im0001gt.screens", text)
+        # Lines outside the Screens block belong to the user and stay.
+        self.assertIn("local omarchy_monitor_scale = 4", text)
+        self.assertIn('scale = omarchy_monitor_scale })', text)
+        self.assertEqual(text.count("BEGIN im0001gt.screens"), 1)
         self.assertIn("eDP-1", text)
         self.assertTrue(os.path.isfile(self.ctl.ORIGINAL_BACKUP))
         with open(self.ctl.ORIGINAL_BACKUP, encoding="utf-8") as fh:
@@ -466,6 +475,7 @@ class StockBackups(unittest.TestCase):
         self.ctl = load_ctl()
         self.tmp = tempfile.mkdtemp()
         self.ctl.BACKUP_DIR = os.path.join(self.tmp, "state")
+        self.ctl.PROFILES_PATH = os.path.join(self.ctl.BACKUP_DIR, "profiles.json")
         self.ctl.ORIGINAL_BACKUP = os.path.join(self.ctl.BACKUP_DIR, "original-monitors.lua")
         self.ctl.MONITORS_LUA = os.path.join(self.tmp, "hypr", "monitors.lua")
         self.ctl.BINDINGS_LUA = os.path.join(self.tmp, "hypr", "bindings.lua")
@@ -502,6 +512,10 @@ class StockBackups(unittest.TestCase):
             fh.write("-- Managed by screens\n")
         with open(self.ctl.SHELL_JSON, "w", encoding="utf-8") as fh:
             fh.write('{"bar":{"layout":{"left":[{"id":"im0001gt.screens.workspaces"}]}}}\n')
+        self.ctl.note_expected_file("monitors.lua", self.ctl.MONITORS_LUA)
+        self.ctl.note_expected_file("bindings.lua", self.ctl.BINDINGS_LUA)
+        self.ctl.note_expected_file("shell.json", self.ctl.SHELL_JSON)
+        self.ctl.reload_hypr = lambda: True
         rc = self.ctl.restore_original()
         self.assertEqual(rc, 0)
         with open(self.ctl.MONITORS_LUA, encoding="utf-8") as fh:
@@ -524,7 +538,7 @@ class StockBackups(unittest.TestCase):
         self.ctl.ensure_stock_backups()
         with open(self.ctl.restore_helper_path(), encoding="utf-8") as fh:
             helper = fh.read()
-        self.assertIn("n > %d" % self.ctl.WORKSPACE_TOTAL_CAP, helper)
+        self.assertIn("SCREENS_STANDALONE_RESTORE", helper)
         manifest = self.ctl.load_originals_manifest()
         self.assertEqual(manifest["workspaceLayouts"]["20"], "present")
         self.assertEqual(manifest["workspaceLayouts"]["11"], "absent")
@@ -532,6 +546,8 @@ class StockBackups(unittest.TestCase):
             fh.write("changed\n")
         with open(os.path.join(self.ctl.LAYOUTS_DIR, "11.lua"), "w", encoding="utf-8") as fh:
             fh.write("stray\n")
+        self.ctl.note_expected_layout(os.path.join(self.ctl.LAYOUTS_DIR, "20.lua"))
+        self.ctl.note_expected_layout(os.path.join(self.ctl.LAYOUTS_DIR, "11.lua"))
         self.ctl.reload_hypr = lambda: None
         self.ctl.remove_workspaces_plugin = lambda: False
         rc = self.ctl.restore_original()
@@ -942,7 +958,9 @@ class ColorAndScale(unittest.TestCase):
         self.assertNotIn("os.execute", line)
         self.assertIn("scale = 1", line)
         self.assertIn('position = "0x0"', line)
-        self.assertNotIn("transform =", line)
+        # Garbage falls back to 0, and 0 is still written: hl.monitor merges into
+        # an earlier rule with the same output, so an omitted field is inherited.
+        self.assertIn("transform = 0", line)
         self.assertIn("vrr = 0", line)
 
     def test_lua_writes_ten_for_sixteen(self):
@@ -1132,7 +1150,7 @@ class LastInternalRecover(unittest.TestCase):
         self.ctl.internal_toggle_active = lambda: False
         self.ctl.set_internal_toggle = lambda disabled, mon=None: None
         self.ctl.snapshot = lambda: {
-            "monitors": [{"name": "eDP-1", "enabled": True, "identity": "desc:Sharp"}]
+            "monitors": [{"name": "eDP-1", "enabled": True, "identity": "desc:Example Internal Panel"}]
         }
         self.ctl.write_monitors_lua = lambda monitors, gdk=None: writes.append("write")
         self.ctl.reload_hypr = lambda: writes.append("reload")
@@ -1471,12 +1489,22 @@ class WorkspacesCompanionPlugin(unittest.TestCase):
         self.ctl.BRIGHTNESS_LINK = os.path.join(self.tmp.name, "bin", "omarchy-brightness-display")
         os.makedirs(os.path.join(self.tmp.name, "hypr"), exist_ok=True)
         os.makedirs(os.path.join(self.tmp.name, "omarchy"), exist_ok=True)
+        os.makedirs(self.ctl.MONITORS_LUA and os.path.dirname(self.ctl.MONITORS_LUA), exist_ok=True)
+        with open(self.ctl.MONITORS_LUA, "w", encoding="utf-8") as fh:
+            fh.write("Screens-managed state\n")
         def originals_dir():
             return orig
         self.ctl.originals_dir = originals_dir
-        def load_manifest():
-            return {"files": {"monitors.lua": {"present": True, "name": "monitors.lua"}}}
-        self.ctl.load_originals_manifest = load_manifest
+        original_text = "hl.monitor({ output = \"eDP-1\" })\n"
+        with open(os.path.join(orig, "monitors.lua"), "w", encoding="utf-8") as fh:
+            fh.write(original_text)
+        expected = self.ctl.path_fingerprint(self.ctl.MONITORS_LUA)
+        self.ctl.save_originals_manifest({"files": {"monitors.lua": {
+            "present": True, "name": "monitors.lua",
+            "originalSha256": self.ctl.sha256_text(original_text), "expected": expected,
+            "originalMode": expected["mode"], "originalUid": expected["uid"],
+            "originalGid": expected["gid"],
+        }}})
         self.ctl.reload_hypr = lambda: None
         rc = self.ctl.restore_original()
         self.assertEqual(rc, 0)
@@ -1495,30 +1523,30 @@ class DeskLayoutMerge(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_unplug_keeps_missing_desk_member(self):
-        laptop = {"id": "desc:Sharp", "enabled": True, "mode": "1920x1200@60", "x": 0, "y": 0, "scale": 1.5, "mirror": ""}
-        desk = {"id": "desc:LG", "enabled": True, "mode": "3840x2160@60", "x": 1280, "y": 0, "scale": 2, "mirror": ""}
+        laptop = {"id": "desc:Example Internal Panel", "enabled": True, "mode": "1920x1200@60", "x": 0, "y": 0, "scale": 1.5, "mirror": ""}
+        desk = {"id": "desc:Example TV", "enabled": True, "mode": "3840x2160@60", "x": 1280, "y": 0, "scale": 2, "mirror": ""}
         merged = self.ctl.merge_desk_layout([laptop, desk], [laptop])
         ids = [e["id"] for e in merged]
-        self.assertEqual(ids, ["desc:Sharp", "desc:LG"])
-        self.assertEqual(next(e for e in merged if e["id"] == "desc:LG")["scale"], 2)
+        self.assertEqual(ids, ["desc:Example Internal Panel", "desc:Example TV"])
+        self.assertEqual(next(e for e in merged if e["id"] == "desc:Example TV")["scale"], 2)
 
     def test_two_monitor_apply_replaces_desk(self):
-        prev = [{"id": "desc:Sharp", "scale": 1}, {"id": "desc:LG", "scale": 1}]
-        nxt = [{"id": "desc:Sharp", "scale": 1.5}, {"id": "desc:LG", "scale": 2}]
+        prev = [{"id": "desc:Example Internal Panel", "scale": 1}, {"id": "desc:Example TV", "scale": 1}]
+        nxt = [{"id": "desc:Example Internal Panel", "scale": 1.5}, {"id": "desc:Example TV", "scale": 2}]
         merged = self.ctl.merge_desk_layout(prev, nxt)
         self.assertEqual(merged, nxt)
 
     def test_remember_layout_does_not_drop_unplugged_desk(self):
         self.ctl.save_store({
             "deskLayout": [
-                {"id": "desc:Sharp Corporation 0x14CB", "enabled": True, "mode": "1920x1200@59.95", "x": 0, "y": 0, "scale": 1.5, "mirror": ""},
-                {"id": "desc:LG Electronics LG HDR 4K 0x0006B200", "enabled": True, "mode": "3840x2160@60", "x": 1280, "y": 0, "scale": 2, "mirror": ""},
+                {"id": "desc:Example Internal Panel Unit 001", "enabled": True, "mode": "1920x1200@59.95", "x": 0, "y": 0, "scale": 1.5, "mirror": ""},
+                {"id": "desc:Example TV Electronics LG HDR 4K 0x0006B200", "enabled": True, "mode": "3840x2160@60", "x": 1280, "y": 0, "scale": 2, "mirror": ""},
             ]
         })
         self.ctl.remember_layout([{
             "name": "eDP-1",
-            "description": "Sharp Corporation 0x14CB",
-            "identity": "desc:Sharp Corporation 0x14CB",
+            "description": "Example Internal Panel Unit 001",
+            "identity": "desc:Example Internal Panel Unit 001",
             "enabled": True,
             "mode": "1920x1200@59.95",
             "x": 0,
@@ -1527,11 +1555,11 @@ class DeskLayoutMerge(unittest.TestCase):
         }])
         store = self.ctl.load_store()
         ids = [e.get("id") for e in store.get("deskLayout") or []]
-        self.assertIn("desc:LG Electronics LG HDR 4K 0x0006B200", ids)
+        self.assertIn("desc:Example TV Electronics LG HDR 4K 0x0006B200", ids)
         self.assertEqual(len(store.get("lastLayout") or []), 1)
 
     def test_preview_holds_layout_until_keep(self):
-        ident = "desc:Sharp Corporation 0x14CB"
+        ident = "desc:Example Internal Panel Unit 001"
         saved = {
             "id": ident,
             "textPx": 12,
@@ -1547,7 +1575,7 @@ class DeskLayoutMerge(unittest.TestCase):
         self.ctl.save_store({"lastLayout": [dict(saved)], "deskLayout": [dict(saved)]})
         staged = self.ctl.remember_layout([{
             "name": "eDP-1",
-            "description": "Sharp Corporation 0x14CB",
+            "description": "Example Internal Panel Unit 001",
             "enabled": True,
             "mode": "1920x1200@60",
             "x": 0,
@@ -1592,8 +1620,9 @@ class PlaceholderOutputs(unittest.TestCase):
         self.ctl.PROFILES_PATH = os.path.join(self.tmp.name, "profiles.json")
         self.ctl.MONITORS_LUA = os.path.join(self.tmp.name, "monitors.lua")
         self.ctl.ORIGINAL_BACKUP = os.path.join(self.tmp.name, "original-monitors.lua")
-        self.odyssey = "desc:Samsung Electric Company Odyssey G80SD H1AK500000"
-        self.laptop_id = "desc:Sharp Corporation 0x14CB"
+        self.odyssey = "desc:Example External Panel Unit 002"
+        self.ctl.consent_state = lambda store=None: "granted"
+        self.laptop_id = "desc:Example Internal Panel Unit 001"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1647,7 +1676,7 @@ class PlaceholderOutputs(unittest.TestCase):
             },
             {
                 "name": "eDP-1",
-                "description": "Sharp Corporation 0x14CB",
+                "description": "Example Internal Panel Unit 001",
                 "identity": self.laptop_id,
                 "enabled": True,
                 "mode": "2560x1600@120.00",
@@ -1684,8 +1713,8 @@ class PlaceholderOutputs(unittest.TestCase):
             },
             {
                 "name": "eDP-1",
-                "description": "Sharp",
-                "identity": "desc:Sharp",
+                "description": "Example Internal Panel",
+                "identity": "desc:Example Internal Panel",
                 "enabled": True,
                 "mode": "1920x1200@60",
                 "x": 2560,
@@ -1701,16 +1730,16 @@ class PlaceholderOutputs(unittest.TestCase):
     def test_remember_layout_ignores_fallback(self):
         self.ctl.save_store({
             "deskLayout": [
-                {"id": "desc:LG", "enabled": True, "mode": "3840x2160@60", "x": 0, "y": 0, "scale": 2, "mirror": ""},
-                {"id": "desc:Sharp", "enabled": True, "mode": "1920x1200@60", "x": 1920, "y": 0, "scale": 1.5, "mirror": ""},
+                {"id": "desc:Example TV", "enabled": True, "mode": "3840x2160@60", "x": 0, "y": 0, "scale": 2, "mirror": ""},
+                {"id": "desc:Example Internal Panel", "enabled": True, "mode": "1920x1200@60", "x": 1920, "y": 0, "scale": 1.5, "mirror": ""},
             ]
         })
         self.ctl.remember_layout([
             {"name": "FALLBACK", "description": "", "enabled": True, "mode": "1920x1080@60", "x": 0, "y": 0, "scale": 1},
             {
                 "name": "eDP-1",
-                "description": "Sharp",
-                "identity": "desc:Sharp",
+                "description": "Example Internal Panel",
+                "identity": "desc:Example Internal Panel",
                 "enabled": True,
                 "mode": "1920x1200@60",
                 "x": 0,
@@ -1720,7 +1749,7 @@ class PlaceholderOutputs(unittest.TestCase):
         ])
         store = self.ctl.load_store()
         ids = [e.get("id") for e in store.get("deskLayout") or []]
-        self.assertIn("desc:LG", ids)
+        self.assertIn("desc:Example TV", ids)
         self.assertNotIn("FALLBACK", ids)
         self.assertNotIn("desc:FALLBACK", ids)
         self.assertEqual(len(store.get("lastLayout") or []), 1)
@@ -1754,7 +1783,7 @@ class PlaceholderOutputs(unittest.TestCase):
     def _laptop(self, enabled=True, x=1920):
         return {
             "name": "eDP-1",
-            "description": "Sharp Corporation 0x14CB",
+            "description": "Example Internal Panel Unit 001",
             "identity": self.laptop_id,
             "enabled": enabled,
             "mode": "2560x1600@120.00",
@@ -1795,7 +1824,7 @@ class PlaceholderOutputs(unittest.TestCase):
             self._laptop(x=3840),
             {
                 "name": "DP-1",
-                "description": "Samsung Electric Company Odyssey G80SD H1AK500000",
+                "description": "Example External Panel Unit 002",
                 "identity": self.odyssey,
                 "enabled": True,
                 "mode": "3840x2160@239.91",
@@ -1890,9 +1919,89 @@ class PrivateFilePublish(unittest.TestCase):
         os.mkdir(real)
         os.symlink(real, link)
         dest = os.path.join(link, "out.json")
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(OSError, "symlinked parent directories are unsupported"):
             self.ctl.write_private_file(dest, "nope\n")
         self.assertFalse(os.path.lexists(os.path.join(real, "out.json")))
+
+    def test_existing_parent_permissions_are_unchanged(self):
+        parent = os.path.join(self.tmp.name, "shared")
+        os.mkdir(parent, 0o755)
+        dest = os.path.join(parent, "nested", "state.json")
+        with self.assertRaises(FileNotFoundError):
+            self.ctl.write_private_file(dest, "{}")
+        self.assertEqual(stat.S_IMODE(os.stat(parent).st_mode), 0o755)
+        self.assertFalse(os.path.exists(os.path.dirname(dest)))
+        self.ctl.ensure_private_dir(os.path.dirname(dest))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(dest)).st_mode), 0o700)
+
+    def test_existing_file_mode_is_preserved(self):
+        dest = os.path.join(self.tmp.name, "config.lua")
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write("original\n")
+        os.chmod(dest, 0o640)
+        self.ctl.write_private_file(dest, "updated\n")
+        self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o640)
+        with open(dest, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "updated\n")
+
+    def test_fingerprint_reads_large_files_without_dropping_chunks(self):
+        dest = os.path.join(self.tmp.name, "large.bin")
+        payload = bytes(range(256)) * 1024
+        self.ctl.write_private_file(dest, payload)
+        self.assertEqual(self.ctl.read_private_bytes(dest), payload)
+        self.assertEqual(self.ctl.path_fingerprint(dest)["sha256"], self.ctl.hashlib.sha256(payload).hexdigest())
+
+    def test_edit_at_exchange_is_detected_and_preserved(self):
+        import errno
+        dest = os.path.join(self.tmp.name, "config.lua")
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write("original\n")
+        before = self.ctl.path_fingerprint(dest)
+        real = self.ctl._renameat2
+        injected = {"done": False}
+
+        def inject(dir_a, name_a, dir_b, name_b, flags):
+            if flags == 2 and not injected["done"]:
+                injected["done"] = True
+                with open(dest, "w", encoding="utf-8") as fh:
+                    fh.write("external edit\n")
+            return real(dir_a, name_a, dir_b, name_b, flags)
+
+        self.ctl._renameat2 = inject
+        try:
+            with self.assertRaises(OSError) as ctx:
+                self.ctl.write_private_file(dest, "Screens edit\n", expected_snapshot=before)
+            self.assertEqual(ctx.exception.errno, errno.EAGAIN)
+        finally:
+            self.ctl._renameat2 = real
+        with open(dest, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "external edit\n")
+
+    def test_bindings_write_refuses_external_edit(self):
+        dest = os.path.join(self.tmp.name, "bindings.lua")
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write("user bindings\n")
+        expected = self.ctl.path_fingerprint(dest)
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write("external bindings\n")
+        with self.assertRaises(OSError):
+            self.ctl.BINDINGS_LUA = dest
+            self.ctl.write_bindings_file("Screens bindings\n", expected)
+        with open(dest, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "external bindings\n")
+
+    def test_shell_json_save_refuses_external_edit(self):
+        dest = os.path.join(self.tmp.name, "shell.json")
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write('{"bar": {"layout": {}}}\n')
+        self.ctl.SHELL_JSON = dest
+        expected = self.ctl.path_fingerprint(dest)
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write('{"bar": {"layout": {"left": ["user.entry"]}}}\n')
+        with self.assertRaises(OSError):
+            self.ctl.save_shell_json({"bar": {"layout": {"right": ["screens.entry"]}}}, expected)
+        with open(dest, encoding="utf-8") as fh:
+            self.assertIn("user.entry", fh.read())
 
 
 class PanelStateFile(unittest.TestCase):
@@ -1942,7 +2051,7 @@ class PanelStateFile(unittest.TestCase):
         self.assertEqual(loaded["screen"], "")
 
     def test_confirm_writes_stashed_layout(self):
-        ident = "desc:Sharp Corporation 0x14CB"
+        ident = "desc:Example Internal Panel Unit 001"
         self.ctl.save_store({
             "lastLayout": [{"id": ident, "hdrMode": 0, "cm": "srgb", "textPx": 12, "mirror": ""}],
             "deskLayout": [{"id": ident, "hdrMode": 0, "cm": "srgb", "textPx": 12, "mirror": ""}],
@@ -1972,7 +2081,7 @@ class PanelStateFile(unittest.TestCase):
         self.assertFalse(panel["pendingConfirm"])
 
     def test_revert_drops_preview_without_keeping_it(self):
-        ident = "desc:Sharp Corporation 0x14CB"
+        ident = "desc:Example Internal Panel Unit 001"
         self.ctl.save_store({
             "lastLayout": [{"id": ident, "hdrMode": 0, "cm": "srgb", "textPx": 12}],
             "pendingRevert": {
@@ -1988,7 +2097,7 @@ class PanelStateFile(unittest.TestCase):
         self.assertEqual(store["lastLayout"][0]["textPx"], 12)
 
     def test_confirm_still_writes_older_text_size_stash(self):
-        ident = "desc:Sharp Corporation 0x14CB"
+        ident = "desc:Example Internal Panel Unit 001"
         self.ctl.save_store({
             "lastLayout": [{"id": ident, "textPx": 12}],
             "deskLayout": [{"id": ident, "textPx": 12}],
