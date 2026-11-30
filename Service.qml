@@ -28,7 +28,7 @@ Item {
 
   function parseCare(text) {
     try {
-      var data = JSON.parse(text || "{}")
+      const data = JSON.parse(text || "{}")
       root.careConfig = Model.normalizeBarCare(data)
     } catch (e) {
       root.careConfig = Model.normalizeBarCare(null)
@@ -121,7 +121,7 @@ Item {
     printErrors: false
     onLoaded: {
       try {
-        var data = JSON.parse(text() || "{}")
+        const data = JSON.parse(text() || "{}")
         root.panelWanted = !!data.wanted
         root.pendingConfirm = !!data.pendingConfirm
         root.panelScreen = String(data.screen || "")
@@ -145,8 +145,8 @@ Item {
     printErrors: false
     onLoaded: {
       try {
-        var data = JSON.parse(text() || "{}")
-        var pending = data.pendingRevert
+        const data = JSON.parse(text() || "{}")
+        const pending = data.pendingRevert
         root.revertDeadline = pending && pending.deadline ? Number(pending.deadline) : 0
       } catch (e) {
         root.revertDeadline = 0
