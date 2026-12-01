@@ -18,9 +18,9 @@ Hyprland, Quickshell or displays.
 ## Build the compositor (once, no root)
 
 ```sh
+# Fetch the tagged sources into ./wlroots (0.19.2, gitlab.freedesktop.org/wlroots/wlroots)
+# and ./sway (1.11, github.com/swaywm/sway) first.
 P=$PWD/prefix
-git clone --depth 1 --branch 0.19.2 https://gitlab.freedesktop.org/wlroots/wlroots.git
-git clone --depth 1 --branch 1.11 https://github.com/swaywm/sway.git
 (cd wlroots && meson setup build --prefix=$P -Dwerror=false -Dbackends= -Dxwayland=disabled \
   -Drenderers=gles2 -Dallocators=gbm -Dsession=disabled -Dexamples=false \
   -Dcolor-management=disabled -Dxcb-errors=disabled && ninja -C build install)
